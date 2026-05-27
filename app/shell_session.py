@@ -1,9 +1,7 @@
 """
 Bridge a browser WebSocket to `aws ecs execute-command` running in a PTY.
 
-Uses asyncio.create_subprocess_exec with a pty master/slave pair so the
-AWS CLI gets a proper TTY (required for --interactive mode) without os.fork().
-Requires AWS CLI v2 and session-manager-plugin in PATH (see Dockerfile).
+Requires AWS CLI v2 + session-manager-plugin in PATH (Dockerfile installs both).
 """
 
 from __future__ import annotations
@@ -18,13 +16,28 @@ from collections.abc import Awaitable, Callable
 
 _READ_CHUNK = 65536
 
+# Linux ioctl to set the controlling terminal
+_TIOCSCTTY = getattr(termios, "TIOCSCTTY", 0x540E)
+_TIOCSWINSZ = getattr(termios, "TIOCSWINSZ", 0x5414)
+
 
 def _set_pty_size(fd: int, rows: int, cols: int) -> None:
     if rows <= 0 or cols <= 0:
         return
     try:
-        TIOCSWINSZ = getattr(termios, "TIOCSWINSZ", 0x5414)
-        fcntl.ioctl(fd, TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+        fcntl.ioctl(fd, _TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+    except OSError:
+        pass
+
+
+def _child_preexec(slave_fd: int) -> None:
+    """
+    Called inside the child process (after fork, before exec).
+    Sets slave_fd as the controlling terminal so the AWS CLI and
+    session-manager-plugin see a real TTY on stdin.
+    """
+    try:
+        fcntl.ioctl(slave_fd, _TIOCSCTTY, 0)
     except OSError:
         pass
 
@@ -41,10 +54,6 @@ async def run_exec_bridge(
     initial_rows: int = 24,
     initial_cols: int = 80,
 ) -> None:
-    """
-    Spawn `aws ecs execute-command` attached to a PTY and bridge
-    stdin/stdout with the caller's callbacks / queue.
-    """
     master_fd, slave_fd = pty.openpty()
     _set_pty_size(master_fd, initial_rows, initial_cols)
 
@@ -59,35 +68,45 @@ async def run_exec_bridge(
 
     loop = asyncio.get_running_loop()
 
+    async def _bail(message: str, code: int = 1) -> None:
+        try:
+            os.close(master_fd)
+        except OSError:
+            pass
+        try:
+            os.close(slave_fd)
+        except OSError:
+            pass
+        await on_stdout(f"\r\n\x1b[31m{message}\x1b[0m\r\n".encode())
+        await on_stdout(b"")
+        on_exit(code)
+
+    # Spawn the AWS CLI with the slave PTY as its stdin/stdout/stderr.
+    # start_new_session=True → setsid() in child (new session, no controlling tty yet).
+    # preexec_fn → TIOCSCTTY makes slave_fd the controlling terminal.
     try:
         proc = await asyncio.create_subprocess_exec(
             *cmd,
             stdin=slave_fd,
             stdout=slave_fd,
             stderr=slave_fd,
-            # Give the child its own session so the slave becomes its controlling TTY
             start_new_session=True,
+            preexec_fn=lambda: _child_preexec(slave_fd),
         )
     except FileNotFoundError:
-        os.close(master_fd)
-        os.close(slave_fd)
-        await on_stdout(b"\r\n\x1b[31mERROR: 'aws' CLI not found in PATH.\x1b[0m\r\n")
-        await on_stdout(b"")
-        on_exit(127)
+        await _bail("ERROR: 'aws' CLI not found in PATH. Ensure the image is built correctly.", 127)
         return
     except Exception as exc:
-        os.close(master_fd)
-        os.close(slave_fd)
-        msg = f"\r\n\x1b[31mERROR: failed to start aws ecs execute-command: {exc}\x1b[0m\r\n"
-        await on_stdout(msg.encode())
-        await on_stdout(b"")
-        on_exit(1)
+        await _bail(f"ERROR launching aws ecs execute-command: {exc}", 1)
         return
 
-    # slave_fd is inherited by the child; close our copy
-    os.close(slave_fd)
+    # Parent no longer needs the slave end.
+    try:
+        os.close(slave_fd)
+    except OSError:
+        pass
 
-    # ---------- read loop: master_fd -> on_stdout ----------
+    # ── read loop: master_fd → WebSocket ──────────────────────────────────────
     async def read_loop() -> None:
         while True:
             try:
@@ -95,7 +114,7 @@ async def run_exec_bridge(
                     None, lambda: os.read(master_fd, _READ_CHUNK)
                 )
             except OSError:
-                # EIO = child closed its end (exited)
+                # EIO / EBADF → child exited and closed its side of the PTY
                 data = b""
             if not data:
                 await on_stdout(b"")
@@ -104,13 +123,12 @@ async def run_exec_bridge(
 
     read_task = asyncio.create_task(read_loop())
 
-    # ---------- write loop: stdin_queue -> master_fd ----------
+    # ── write loop: WebSocket → master_fd ────────────────────────────────────
     try:
         while True:
             item = await stdin_queue.get()
             if item is None:
                 break
-            # Resize control message from WebSocket handler
             if item.startswith(b"\x1b[[WINSIZE:"):
                 try:
                     inner = item.decode("utf-8", errors="ignore").split("WINSIZE:", 1)[1]
@@ -124,7 +142,7 @@ async def run_exec_bridge(
             except OSError:
                 break
     finally:
-        # Close master so read_loop unblocks with EIO
+        # Closing master signals EOF/EIO to the child and unblocks read_loop.
         try:
             os.close(master_fd)
         except OSError:
@@ -136,11 +154,11 @@ async def run_exec_bridge(
         except asyncio.CancelledError:
             pass
 
-        # Terminate the process if still running
         try:
             proc.terminate()
         except ProcessLookupError:
             pass
+
         try:
             code = await asyncio.wait_for(proc.wait(), timeout=10)
         except asyncio.TimeoutError:

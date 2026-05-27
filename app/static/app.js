@@ -222,12 +222,26 @@ function disconnect() {
   $("btnConnect").disabled = !state.selectedTask;
 }
 
-function connect() {
+async function connect() {
   disconnect();
   const t = state.selectedTask;
   const c = $("containerSel").value;
   const shell = $("shellCmd").value.trim() || "/bin/sh";
   if (!t || !c || !state.clusterName) return;
+
+  // Preflight: confirm aws CLI + session-manager-plugin are in PATH on the server
+  setStatus("Checking ECS Exec prerequisites…");
+  try {
+    const pre = await fetchJSON("/api/shell-preflight");
+    if (!pre.ready) {
+      setStatus(`Shell prerequisites missing on server: ${pre.hint}`, "error");
+      return;
+    }
+  } catch (e) {
+    setStatus(`Preflight check failed: ${e.message}`, "error");
+    return;
+  }
+
   initTerminal();
   state.term.clear();
   if (state.fit) {

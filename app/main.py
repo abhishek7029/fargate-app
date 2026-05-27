@@ -304,6 +304,20 @@ def api_logs(
     }
 
 
+@app.get("/api/shell-preflight")
+def api_shell_preflight(_user: AuthUser) -> dict[str, object]:
+    """Check whether aws CLI and session-manager-plugin are available in PATH."""
+    import shutil
+    result: dict[str, object] = {}
+    result["aws_cli"] = bool(shutil.which("aws"))
+    result["session_manager_plugin"] = bool(shutil.which("session-manager-plugin"))
+    result["ready"] = result["aws_cli"] and result["session_manager_plugin"]
+    if not result["ready"]:
+        missing = [k for k, v in result.items() if k != "ready" and not v]
+        result["hint"] = f"Missing from PATH: {', '.join(missing)}. See README."
+    return result
+
+
 @app.websocket("/ws/shell")
 async def ws_shell(ws: WebSocket) -> None:
     await ws.accept()
@@ -356,6 +370,16 @@ async def ws_shell(ws: WebSocket) -> None:
 
     try:
         await ws.send_text(json.dumps({"type": "ready"}))
+        # Show a visible banner in the terminal before the AWS CLI output arrives
+        banner = (
+            f"\x1b[33m⟳ Opening ECS Exec session...\x1b[0m\r\n"
+            f"  cluster  : {cluster_arn.split('/')[-1]}\r\n"
+            f"  task     : {task_arn}\r\n"
+            f"  container: {container}\r\n"
+            f"  command  : {shell}\r\n\r\n"
+        ).encode()
+        await ws.send_bytes(banner)
+
         bridge = asyncio.create_task(
             run_exec_bridge(
                 cluster=cluster_arn,
