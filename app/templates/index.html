@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>ECS Exec Shell</title>
+    <link rel="stylesheet" href="/static/style.css" />
+    <link
+      rel="stylesheet"
+      href="https://cdn.jsdelivr.net/npm/xterm@5.5.0/css/xterm.min.css"
+    />
+  </head>
+  <body>
+    <header>
+      <div class="header-brand">
+        <h1>ECS Fargate — clusters, logs, shell</h1>
+        <div class="meta" id="identity">Loading IAM identity…</div>
+      </div>
+      <form action="/logout" method="post" style="margin: 0">
+        <button type="submit" class="header-logout">Log out</button>
+      </form>
+    </header>
+    <div class="layout">
+      <aside>
+        <label for="clusterSel">Cluster</label>
+        <select id="clusterSel"></select>
+
+        <label for="serviceSel">Service filter (optional)</label>
+        <select id="serviceSel">
+          <option value="">All running tasks</option>
+        </select>
+
+        <label>Running tasks</label>
+        <ul class="task-list" id="taskList"></ul>
+
+        <label for="containerSel">Container</label>
+        <select id="containerSel"></select>
+
+        <label for="shellCmd">Shell command</label>
+        <input id="shellCmd" type="text" value="/bin/sh" spellcheck="false" />
+
+        <button id="btnRefreshTasks" class="secondary" type="button">
+          Refresh tasks
+        </button>
+        <button id="btnConnect" type="button" disabled>Open shell</button>
+        <button id="btnDisconnect" class="danger secondary" type="button" disabled>
+          Disconnect
+        </button>
+      </aside>
+      <main>
+        <div class="tabs">
+          <button type="button" class="tab active" data-tab="shell">Shell</button>
+          <button type="button" class="tab" data-tab="inspect">Task &amp; task def</button>
+          <button type="button" class="tab" data-tab="logs">Logs</button>
+        </div>
+        <div id="panel-shell" class="panel active">
+          <div id="terminal-wrap"><div id="terminal"></div></div>
+        </div>
+        <div id="panel-inspect" class="panel">
+          <pre id="inspect" class="loader">Select a task to load inspect JSON.</pre>
+        </div>
+        <div id="panel-logs" class="panel">
+          <button id="btnRefreshLogs" class="secondary" type="button" style="margin: 8px 12px; width: auto">
+            Refresh logs
+          </button>
+          <pre id="logs" class="loader">Select a task and container, then open Logs tab.</pre>
+        </div>
+        <div class="status" id="status"></div>
+      </main>
+    </div>
+
+    <script src="https://cdn.jsdelivr.net/npm/xterm@5.5.0/lib/xterm.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/xterm-addon-fit@0.10.0/lib/xterm-addon-fit.min.js"></script>
+    <script src="/static/app.js"></script>
+  </body>
+</html>

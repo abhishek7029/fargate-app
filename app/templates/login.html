@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Sign in — ECS Exec Shell</title>
+    <style>
+      :root {
+        --glass: rgba(12, 18, 28, 0.72);
+        --accent: #22d3ee;
+        --accent-dim: #0891b2;
+        --text: #f1f5f9;
+        --muted: #94a3b8;
+        --danger: #f87171;
+        --font: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        height: 100%;
+        margin: 0;
+        font-family: var(--font);
+      }
+      body {
+        min-height: 100vh;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 24px;
+        color: var(--text);
+        /* Ninja / night warrior mood — Unsplash (free to use under Unsplash License) */
+        background-color: #05080d;
+        background-image: linear-gradient(
+            120deg,
+            rgba(5, 8, 13, 0.92) 0%,
+            rgba(8, 20, 35, 0.55) 45%,
+            rgba(5, 8, 13, 0.88) 100%
+          ),
+          url("https://images.unsplash.com/photo-1517963877432-331696948551?auto=format&fit=crop&w=2000&q=80");
+        background-size: cover;
+        background-position: center;
+        background-attachment: fixed;
+      }
+      .card {
+        width: 100%;
+        max-width: 400px;
+        padding: 2rem 2rem 1.75rem;
+        border-radius: 16px;
+        background: var(--glass);
+        border: 1px solid rgba(148, 163, 184, 0.2);
+        box-shadow: 0 24px 80px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(34, 211, 238, 0.08);
+        backdrop-filter: blur(12px);
+      }
+      h1 {
+        margin: 0 0 0.35rem;
+        font-size: 1.35rem;
+        font-weight: 700;
+        letter-spacing: 0.04em;
+      }
+      .sub {
+        margin: 0 0 1.5rem;
+        font-size: 0.875rem;
+        color: var(--muted);
+      }
+      label {
+        display: block;
+        font-size: 0.7rem;
+        text-transform: uppercase;
+        letter-spacing: 0.12em;
+        color: var(--muted);
+        margin-bottom: 0.35rem;
+      }
+      input {
+        width: 100%;
+        padding: 0.65rem 0.75rem;
+        margin-bottom: 1rem;
+        border-radius: 8px;
+        border: 1px solid rgba(148, 163, 184, 0.25);
+        background: rgba(15, 23, 42, 0.65);
+        color: var(--text);
+        font-size: 1rem;
+      }
+      input:focus {
+        outline: none;
+        border-color: var(--accent);
+        box-shadow: 0 0 0 3px rgba(34, 211, 238, 0.2);
+      }
+      button[type="submit"] {
+        width: 100%;
+        margin-top: 0.25rem;
+        padding: 0.75rem 1rem;
+        border: none;
+        border-radius: 10px;
+        font-size: 1rem;
+        font-weight: 600;
+        cursor: pointer;
+        color: #0f172a;
+        background: linear-gradient(135deg, var(--accent), var(--accent-dim));
+      }
+      button[type="submit"]:hover {
+        filter: brightness(1.06);
+      }
+      .err {
+        margin: 0 0 1rem;
+        padding: 0.6rem 0.75rem;
+        border-radius: 8px;
+        font-size: 0.85rem;
+        color: #fecaca;
+        background: rgba(127, 29, 29, 0.35);
+        border: 1px solid rgba(248, 113, 113, 0.35);
+      }
+      .ninja-icon {
+        font-size: 2.25rem;
+        line-height: 1;
+        margin-bottom: 0.5rem;
+        filter: drop-shadow(0 2px 8px rgba(0, 0, 0, 0.5));
+      }
+    </style>
+  </head>
+  <body>
+    <div class="card">
+      <div class="ninja-icon" aria-hidden="true">🥷</div>
+      <h1>ECS Exec Shell</h1>
+      <p class="sub">Sign in to manage clusters, logs, and shells.</p>
+      {% if error %}
+      <p class="err">{{ error }}</p>
+      {% endif %}
+      <form method="post" action="/login" autocomplete="current-password">
+        <label for="username">Username</label>
+        <input id="username" name="username" type="text" required autocomplete="username" />
+        <label for="password">Password</label>
+        <input id="password" name="password" type="password" required autocomplete="current-password" />
+        <button type="submit">Enter</button>
+      </form>
+    </div>
+  </body>
+</html>
