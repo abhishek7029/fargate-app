@@ -1,32 +1,30 @@
 """
-Bridge browser WebSocket to `aws ecs execute-command` via a PTY.
+Bridge a browser WebSocket to `aws ecs execute-command` running in a PTY.
 
+Uses asyncio.create_subprocess_exec with a pty master/slave pair so the
+AWS CLI gets a proper TTY (required for --interactive mode) without os.fork().
 Requires AWS CLI v2 and session-manager-plugin in PATH (see Dockerfile).
 """
 
 from __future__ import annotations
 
 import asyncio
-import errno
 import fcntl
 import os
 import pty
 import struct
 import termios
-import tty
 from collections.abc import Awaitable, Callable
-
 
 _READ_CHUNK = 65536
 
 
-def _set_pty_size(master_fd: int, rows: int, cols: int) -> None:
+def _set_pty_size(fd: int, rows: int, cols: int) -> None:
     if rows <= 0 or cols <= 0:
         return
     try:
-        winsz = struct.pack("HHHH", rows, cols, 0, 0)
         TIOCSWINSZ = getattr(termios, "TIOCSWINSZ", 0x5414)
-        fcntl.ioctl(master_fd, TIOCSWINSZ, winsz)
+        fcntl.ioctl(fd, TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
     except OSError:
         pass
 
@@ -43,85 +41,79 @@ async def run_exec_bridge(
     initial_rows: int = 24,
     initial_cols: int = 80,
 ) -> None:
+    """
+    Spawn `aws ecs execute-command` attached to a PTY and bridge
+    stdin/stdout with the caller's callbacks / queue.
+    """
     master_fd, slave_fd = pty.openpty()
-
-    try:
-        attrs = termios.tcgetattr(slave_fd)
-        tty.setraw(slave_fd, termios.TCSANOW)
-        termios.tcsetattr(slave_fd, termios.TCSANOW, attrs)
-    except termios.error:
-        pass
-
     _set_pty_size(master_fd, initial_rows, initial_cols)
 
     cmd = [
-        "aws",
-        "ecs",
-        "execute-command",
-        "--cluster",
-        cluster,
-        "--task",
-        task_arn,
-        "--container",
-        container,
-        "--command",
-        shell_command,
+        "aws", "ecs", "execute-command",
+        "--cluster", cluster,
+        "--task", task_arn,
+        "--container", container,
+        "--command", shell_command,
         "--interactive",
     ]
 
-    pid = os.fork()
-    if pid == 0:
-        os.close(master_fd)
-        os.setsid()
-        os.dup2(slave_fd, 0)
-        os.dup2(slave_fd, 1)
-        os.dup2(slave_fd, 2)
-        if slave_fd > 2:
-            os.close(slave_fd)
-        os.execvp(cmd[0], cmd)
-        os._exit(127)
-
-    os.close(slave_fd)
     loop = asyncio.get_running_loop()
-    exit_code: int | None = None
 
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            stdin=slave_fd,
+            stdout=slave_fd,
+            stderr=slave_fd,
+            # Give the child its own session so the slave becomes its controlling TTY
+            start_new_session=True,
+        )
+    except FileNotFoundError:
+        os.close(master_fd)
+        os.close(slave_fd)
+        await on_stdout(b"\r\n\x1b[31mERROR: 'aws' CLI not found in PATH.\x1b[0m\r\n")
+        await on_stdout(b"")
+        on_exit(127)
+        return
+    except Exception as exc:
+        os.close(master_fd)
+        os.close(slave_fd)
+        msg = f"\r\n\x1b[31mERROR: failed to start aws ecs execute-command: {exc}\x1b[0m\r\n"
+        await on_stdout(msg.encode())
+        await on_stdout(b"")
+        on_exit(1)
+        return
+
+    # slave_fd is inherited by the child; close our copy
+    os.close(slave_fd)
+
+    # ---------- read loop: master_fd -> on_stdout ----------
     async def read_loop() -> None:
-        nonlocal exit_code
         while True:
             try:
                 data = await loop.run_in_executor(
                     None, lambda: os.read(master_fd, _READ_CHUNK)
                 )
-            except OSError as e:
-                if e.errno in (errno.EIO, errno.EAGAIN, errno.EBADF):
-                    data = b""
-                else:
-                    raise
+            except OSError:
+                # EIO = child closed its end (exited)
+                data = b""
             if not data:
-                try:
-                    _, status = os.waitpid(pid, os.WNOHANG)
-                    if status:
-                        if os.WIFEXITED(status):
-                            exit_code = os.WEXITSTATUS(status)
-                        elif os.WIFSIGNALED(status):
-                            exit_code = 128 + os.WTERMSIG(status)
-                except ChildProcessError:
-                    pass
                 await on_stdout(b"")
                 return
             await on_stdout(data)
 
     read_task = asyncio.create_task(read_loop())
 
+    # ---------- write loop: stdin_queue -> master_fd ----------
     try:
         while True:
             item = await stdin_queue.get()
             if item is None:
                 break
+            # Resize control message from WebSocket handler
             if item.startswith(b"\x1b[[WINSIZE:"):
                 try:
-                    rest = item.decode("utf-8", errors="ignore")
-                    inner = rest.split("WINSIZE:", 1)[1]
+                    inner = item.decode("utf-8", errors="ignore").split("WINSIZE:", 1)[1]
                     r_s, c_s = inner.split(";", 1)
                     _set_pty_size(master_fd, int(r_s), int(c_s))
                 except (ValueError, IndexError):
@@ -132,23 +124,30 @@ async def run_exec_bridge(
             except OSError:
                 break
     finally:
+        # Close master so read_loop unblocks with EIO
         try:
             os.close(master_fd)
         except OSError:
             pass
+
         read_task.cancel()
         try:
             await read_task
         except asyncio.CancelledError:
             pass
+
+        # Terminate the process if still running
         try:
-            os.kill(pid, 15)
-        except OSError:
+            proc.terminate()
+        except ProcessLookupError:
             pass
         try:
-            waited = os.waitpid(pid, os.WNOHANG)
-            if waited == (0, 0):
-                await loop.run_in_executor(None, lambda: os.waitpid(pid, 0))
-        except ChildProcessError:
-            pass
-        on_exit(exit_code)
+            code = await asyncio.wait_for(proc.wait(), timeout=10)
+        except asyncio.TimeoutError:
+            try:
+                proc.kill()
+            except ProcessLookupError:
+                pass
+            code = await proc.wait()
+
+        on_exit(code)

@@ -251,21 +251,25 @@ def api_logs(
     if not desc:
         raise HTTPException(status_code=404, detail="Task not found")
     t = desc[0]
+
+    # Short task ID used for constructing the stream name when ECS omits logStreamName
+    task_id = (t.get("taskArn") or task_ref).split("/")[-1]
+
+    # logStreamName is populated by ECS only after the container has started writing.
+    # Fall back to constructing it from the task definition's awslogs options.
     log_stream: str | None = None
     for c in t.get("containers", []) or []:
         if c.get("name") == container:
-            log_stream = c.get("logStreamName")
+            log_stream = c.get("logStreamName") or None
             break
-    if not log_stream:
-        raise HTTPException(
-            status_code=400,
-            detail="No logStreamName for this container (awslogs driver / not yet created).",
-        )
+
     td_arn = t.get("taskDefinitionArn")
     if not td_arn:
-        raise HTTPException(status_code=500, detail="Missing task definition")
+        raise HTTPException(status_code=500, detail="Missing task definition ARN")
     td = get_ecs().describe_task_definition(td_arn)
+
     log_group: str | None = None
+    awslogs_prefix: str | None = None
     for cd in td.get("containerDefinitions", []) or []:
         if cd.get("name") != container:
             continue
@@ -273,14 +277,31 @@ def api_logs(
         if lc.get("logDriver") == "awslogs":
             opts = lc.get("options") or {}
             log_group = opts.get("awslogs-group")
+            awslogs_prefix = opts.get("awslogs-stream-prefix")
         break
+
     if not log_group:
         raise HTTPException(
             status_code=400,
-            detail="Container is not using awslogs with awslogs-group in task definition.",
+            detail="Container is not using the awslogs log driver in its task definition.",
         )
+
+    # Construct stream name when ECS did not supply it.
+    # Standard awslogs format: {prefix}/{container-name}/{task-id}
+    if not log_stream:
+        if awslogs_prefix:
+            log_stream = f"{awslogs_prefix}/{container}/{task_id}"
+        else:
+            # No prefix configured — ECS uses the bare task ID as the stream name
+            log_stream = task_id
+
     lines, err = get_ecs().tail_logs(log_group, log_stream, limit=limit)
-    return {"logGroup": log_group, "logStream": log_stream, "events": lines, "error": err}
+    return {
+        "logGroup": log_group,
+        "logStream": log_stream,
+        "events": lines,
+        "error": err,
+    }
 
 
 @app.websocket("/ws/shell")
